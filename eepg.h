@@ -42,6 +42,7 @@ typedef struct
   unsigned short int Tid;//[MAX_EQUIVALENCES];
   unsigned short int Sid;//[MAX_EQUIVALENCES];
   unsigned char Name[64];
+  bool InVdr;  // in VDR's channels.conf (set by the Sky parser only)
 } sChannel;
 
 typedef struct {

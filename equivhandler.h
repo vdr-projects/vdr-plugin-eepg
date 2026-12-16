@@ -10,6 +10,7 @@
 
 #include <vdr/epg.h>
 #include <vdr/channels.h>
+#include <vdr/thread.h>
 #include <map>
 #include <string>
 
@@ -29,11 +30,14 @@ public:
   void sortEquivalents(tChannelID channelID, cSchedules* Schedules);
   void cloneEvent(cEvent *Source, cEvent *Dest);
 
-  static multimap<string, string> getEquiChanMap() { return cEquivHandler::equiChanMap; };
+  // a copy: the map is replaced when eepg.equiv changes, while other threads use it
+  static multimap<string, string> getEquiChanMap() { cMutexLock MutexLock(&equiChanMutex); return cEquivHandler::equiChanMap; };
+  static bool HasEquivalents(const string &channelID) { cMutexLock MutexLock(&equiChanMutex); return equiChanMap.count(channelID) > 0; };
 
 private:
   static multimap<string, string> equiChanMap;
-  static long equiChanFileTime;
+  static cMutex equiChanMutex;
+  static struct timespec equiChanFileTime;
 
 };
 

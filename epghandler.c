@@ -13,6 +13,7 @@
 #include "util.h"
 #include <vdr/sources.h>
 #include <libsi/si.h>
+#include "setupeepg.h"
 
 using namespace util;
 
@@ -24,6 +25,7 @@ cEEpgHandler::cEEpgHandler() {
   charsetFixer = new cCharsetFixer();
   schedule = NULL;
   searchDuplicates = true;
+  active = true;
 
 }
 
@@ -49,6 +51,11 @@ bool cEEpgHandler::HandleEitEvent(cSchedule* Schedule,
     eit2.ProcessEitEvent(Schedule, EitEvent, TableID, Version);
     return true;
   }
+
+  // All other networks (e.g. 19.2E, DVB-T): only with ModifyOtherEpg, else VDR handles the event alone.
+  active = cSetupEEPG::getInstance()->ModifyOtherEpg;
+  if (!active)
+    return false;
 
   //TODO Should it be added in setup?
   if (EitEvent->getDurationHour() > _LONG_EVENT_HOURS) {
@@ -85,6 +92,7 @@ bool cEEpgHandler::HandleEitEvent(cSchedule* Schedule,
 }
 
 bool cEEpgHandler::SetEventID(cEvent* Event, tEventID EventID) {
+  if (!active) return false;
   Event->SetEventID(EventID);
   return true;
 }
@@ -124,6 +132,7 @@ void cEEpgHandler::FindDuplicate(cEvent* Event, const char* newTitle)
 }
 
 bool cEEpgHandler::SetTitle(cEvent* Event, const char* Title) {
+  if (!active) return false;
   LogD(3, prep("Event id:%d title:%s new title:%s"), Event->EventID(), Event->Title(), Title);
 
   const char* title = charsetFixer->FixCharset(Title);
@@ -141,6 +150,7 @@ bool cEEpgHandler::SetTitle(cEvent* Event, const char* Title) {
 }
 
 bool cEEpgHandler::SetShortText(cEvent* Event, const char* ShortText) {
+  if (!active) return false;
   LogD(3, prep("Event id:%d ShortText:%s new ShortText:%s"), Event->EventID(), Event->ShortText(), ShortText);
 
   if (Event->ShortText() && strcmp(Event->ShortText(),"") != 0) {
@@ -158,6 +168,7 @@ bool cEEpgHandler::SetShortText(cEvent* Event, const char* ShortText) {
 }
 
 bool cEEpgHandler::SetDescription(cEvent* Event, const char* Description) {
+  if (!active) return false;
   LogD(3, prep("Event id:%d Description:%s new Description:%s"), Event->EventID(), Event->Description(), Description);
 
   if (Event->Description() && strcmp(Event->Description(),"") != 0)
@@ -177,26 +188,31 @@ bool cEEpgHandler::SetDescription(cEvent* Event, const char* Description) {
 }
 
 bool cEEpgHandler::SetContents(cEvent* Event, uchar* Contents) {
+  if (!active) return false;
   Event->SetContents(Contents);
   return true;
 }
 
 bool cEEpgHandler::SetParentalRating(cEvent* Event, int ParentalRating) {
+  if (!active) return false;
   Event->SetParentalRating(ParentalRating);
   return true;
 }
 
 bool cEEpgHandler::SetStartTime(cEvent* Event, time_t StartTime) {
+  if (!active) return false;
   Event->SetStartTime(StartTime);
   return true;
 }
 
 bool cEEpgHandler::SetDuration(cEvent* Event, int Duration) {
+  if (!active) return false;
   Event->SetDuration(Duration);
   return true;
 }
 
 bool cEEpgHandler::SetVps(cEvent* Event, time_t Vps) {
+  if (!active) return false;
   Event->SetVps(Vps);
   return true;
 }
@@ -215,6 +231,7 @@ string cEEpgHandler::ExtractAttribute(const char* name)
 }
 
 bool cEEpgHandler::HandleEvent(cEvent* Event) {
+  if (!active) return false;
 
   LogD(3, prep("HandleEvent st:%s ost:%s desc:%s odesc:%s"),Event->ShortText(),origShortText.c_str(),Event->Description(),origDescription.c_str());
   //After FixEpgBugs of cEvent set the original Short Text if empty
@@ -238,7 +255,7 @@ bool cEEpgHandler::HandleEvent(cEvent* Event) {
 
   }
 
-  if (equivHandler->getEquiChanMap().count(*Event->ChannelID().ToString()) <= 0)
+  if (!cEquivHandler::HasEquivalents(*Event->ChannelID().ToString()))
     return true;
 
   if (modified)

@@ -20,6 +20,7 @@ public:
   int ProcessEIT;
   int ReplaceEmptyShText;
   int FixCharset;
+  int ModifyOtherEpg;  // 1: also rework the normal EIT of other networks (drop long/duplicate events, keep old texts)
 #ifdef DEBUG
   int LogLevel;
 #endif

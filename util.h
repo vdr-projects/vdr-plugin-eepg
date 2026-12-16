@@ -11,6 +11,8 @@
 #include <stdlib.h>
 #include <string>
 #include <map>
+#include <vdr/epg.h>
+#include <vdr/thread.h>
 
 class cChannel;
 struct tChannelID;
@@ -69,6 +71,27 @@ void CleanString(unsigned char *String);
 void decodeText2(const unsigned char *from, int len, char *buffer, int buffsize);
 char *freesat_huffman_decode(const unsigned char *src, size_t size);
 void sortSchedules(cSchedules * Schedules, tChannelID channelID);
+
+/**
+ * Write lock on VDR's schedules with a timeout (LOCK_SCHEDULES_WRITE waits forever).
+ * Never take the channels lock while holding it: VDR's lock order is Timers, Channels, Recordings, Schedules.
+ */
+#define EEPG_LOCK_TIMEOUT_MS 5000
+#if APIVERSNUM >= 20300
+class cSchedulesWriteLock
+{
+private:
+  cStateKey stateKey;
+  cSchedules *schedules;
+public:
+  cSchedulesWriteLock(int TimeoutMs = EEPG_LOCK_TIMEOUT_MS) { schedules = cSchedules::GetSchedulesWrite(stateKey, TimeoutMs); }
+  ~cSchedulesWriteLock() { if (schedules) stateKey.Remove(); }
+  cSchedules *Schedules(void) { return schedules; }
+};
+#define EEPG_LOCK_SCHEDULES_WRITE(TimeoutMs) util::cSchedulesWriteLock SchedulesWriteLock_(TimeoutMs); cSchedules *Schedules = SchedulesWriteLock_.Schedules()
+#else
+#define EEPG_LOCK_SCHEDULES_WRITE(TimeoutMs) cSchedulesLock SchedulesLock_(true, TimeoutMs); cSchedules *Schedules = (cSchedules *) cSchedules::Schedules(SchedulesLock_)
+#endif
 /**
  * Locate the translation of a given Theme (Category, Genre) string in the translation map
  * @param the text to search

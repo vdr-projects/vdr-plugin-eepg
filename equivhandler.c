@@ -15,7 +15,8 @@
 using namespace util;
 
 multimap<string, string> cEquivHandler::equiChanMap;
-long cEquivHandler::equiChanFileTime = 0;
+cMutex cEquivHandler::equiChanMutex;
+struct timespec cEquivHandler::equiChanFileTime = { 0, 0 };
 
 cEquivHandler::cEquivHandler()
 {
@@ -42,10 +43,13 @@ void cEquivHandler::loadEquivalentChannelMap (void)
       return;
   }
 
-  if (equiChanMap.size() > 0 &&  equiChanFileTime == st.st_mtim.tv_nsec)
-    return;
-  else
-    equiChanMap.clear();
+  {
+    cMutexLock MutexLock(&equiChanMutex);
+    if (equiChanFileTime.tv_sec == st.st_mtim.tv_sec && equiChanFileTime.tv_nsec == st.st_mtim.tv_nsec)
+      return;  // unchanged (also when it holds no equivalents)
+  }
+  // Built in a local map and swapped in at the end: other devices' threads read the map meanwhile.
+  multimap<string, string> newMap;
 
 
   File = fopen (FileName.c_str(), "r");
@@ -105,9 +109,9 @@ void cEquivHandler::loadEquivalentChannelMap (void)
         }
 
         //check if channel is already added
-        ret = equiChanMap.equal_range(*OriginalChID.ToString());
+        ret = newMap.equal_range(*OriginalChID.ToString());
         for (it=ret.first; it!=ret.second; ++it)
-          if ((*it).second ==  *OriginalChID.ToString()) {
+          if ((*it).second ==  *EquivChID.ToString()) {
             found = true;
             break;
           }
@@ -115,14 +119,16 @@ void cEquivHandler::loadEquivalentChannelMap (void)
 
         string origCh(*OriginalChID.ToString());
         string equiCh(*EquivChID.ToString());
-        equiChanMap.insert(pair<string,string>(origCh.c_str(),equiCh.c_str()));
+        newMap.insert(pair<string,string>(origCh.c_str(),equiCh.c_str()));
         LogD(4, prep("Found %s equivalent to %s. origCh %s"), *EquivChID.ToString(), *OriginalChID.ToString(), origCh.c_str());
-        for ( it2=equiChanMap.begin() ; it2 != equiChanMap.end(); it2++ )
+        for ( it2=newMap.begin() ; it2 != newMap.end(); it2++ )
           LogD(3, prep("Original ID %s <-> Equivalent ID %s"), (*it2).first.c_str(), it2->second.c_str());
       }
     }      //while
     fclose (File);
-    equiChanFileTime = st.st_mtim.tv_nsec;
+    cMutexLock MutexLock(&equiChanMutex);
+    equiChanMap.swap(newMap);
+    equiChanFileTime = st.st_mtim;
     LogD(2, prep("Loaded %i equivalents."), equiChanMap.size());
     for ( it2=equiChanMap.begin() ; it2 != equiChanMap.end(); it2++ )
       LogD(2, prep("Original ID %s <-> Equivalent ID %s"), (*it2).first.c_str(), it2->second.c_str());
@@ -135,14 +141,18 @@ void cEquivHandler::updateEquivalent(cSchedules * Schedules, tChannelID channelI
 
   LogD(2, prep("Start updateEquivalent %s"), *channelID.ToString());
 
-  ret = equiChanMap.equal_range(*channelID.ToString());
+  if (!HasEquivalents(*channelID.ToString()))
+    return;
+  multimap<string,string> equiv = getEquiChanMap();
+  ret = equiv.equal_range(*channelID.ToString());
   for (it=ret.first; it!=ret.second; ++it) {
     LogD(2, prep("equivalent channel exists"));
     tChannelID equChannelID (tChannelID::FromString((*it).second.c_str()));
-    const cChannel *equChannel = GetChannelByID (equChannelID, false);
-    if (equChannel) {
+    // the channel was checked against channels.conf when eepg.equiv was loaded; by id, because the
+    // schedules lock is held and the channels lock must not be taken after it
+    if (equChannelID.Valid()) {
       LogD(2, prep("found Equivalent channel %s"), *equChannelID.ToString());
-      cSchedule *pSchedule = (cSchedule *) Schedules->GetSchedule (equChannel, true);
+      cSchedule *pSchedule = Schedules->AddSchedule (equChannelID);
       cEvent *pEqvEvent = (cEvent *) pSchedule->GetEventByTime (pEvent->StartTime());
       if (pEqvEvent) {
         LogD(3, prep("equivalent event exists"));
@@ -177,7 +187,10 @@ void cEquivHandler::updateEquivalent(tChannelID channelID, cEvent *pEvent){
 
   LogD(3, prep("Start updateEquivalent %s"), *channelID.ToString());
 
-  ret = equiChanMap.equal_range(*channelID.ToString());
+  if (!HasEquivalents(*channelID.ToString()))
+    return;
+  multimap<string,string> equiv = getEquiChanMap();
+  ret = equiv.equal_range(*channelID.ToString());
   for (it=ret.first; it!=ret.second; ++it) {
     tChannelID equChannelID (tChannelID::FromString((*it).second.c_str()));
     LogD(3, prep("equivalent channel '%s' exists"), *equChannelID.ToString());
@@ -196,16 +209,16 @@ void cEquivHandler::sortEquivalents(tChannelID channelID, cSchedules* Schedules)
       > ::iterator > ret;
   LogD(2, prep("sortEquivalents for channel %s count: %d"), *channelID.ToString(), cEquivHandler::getEquiChanMap().count(*channelID.ToString()));
   
-  ret = equiChanMap.equal_range(*channelID.ToString());
+  multimap<string,string> equiv = getEquiChanMap();
+  ret = equiv.equal_range(*channelID.ToString());
   for (it = ret.first; it != ret.second; ++it)
   {
     LogD(3, prep("equivalent channel exists"));
     tChannelID equChannelID(tChannelID::FromString((*it).second.c_str()));
-    const cChannel* pChannel = GetChannelByID(equChannelID, false);
-    if (pChannel)
+    cSchedule* pSchedule = (cSchedule *) Schedules->GetSchedule(equChannelID);  // by id: schedules lock held
+    if (pSchedule)
     {
       LogD(2, prep("found Equivalent channel %s"), *equChannelID.ToString());
-      cSchedule* pSchedule = (cSchedule *) Schedules->GetSchedule(pChannel, true);
 
       pSchedule->Sort();
 #if APIVERSNUM >= 20300

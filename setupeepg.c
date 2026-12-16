@@ -20,10 +20,11 @@ cSetupEEPG::cSetupEEPG (void)
   OrderInfo = 1;
   RatingInfo = 1;
   FixEpg = 0;
-  DisplayMessage = 1;
+  DisplayMessage = 0;  // the OSD message after each Sky/MHW load is not translated and interrupts viewing
   ProcessEIT = 0;
   ReplaceEmptyShText = 0;
   FixCharset = 0;
+  ModifyOtherEpg = 1;  // upstream behaviour
 
 #ifdef DEBUG
   LogLevel = 0;
