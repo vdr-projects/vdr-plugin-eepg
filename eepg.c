@@ -139,6 +139,7 @@ cMenuSetupPremiereEpg::cMenuSetupPremiereEpg (void)
   Add (new cMenuEditBoolItem (tr ("Replace empty Short Text with Category - Genre"), &data->ReplaceEmptyShText));
   Add (new cMenuEditBoolItem (tr ("Try to fix CharSet for events"), &data->FixCharset));
   Add (new cMenuEditBoolItem (tr ("Rework EPG of other networks"), &data->ModifyOtherEpg));
+  Add (new cMenuEditBoolItem (tr ("Read Sky UK/Italia EPG"), &data->SkyEpg));
 #ifdef DEBUG
   Add (new cMenuEditIntItem (tr ("Level of logging verbosity"), &data->LogLevel, 0, 5));
   Add (new cMenuEditBoolItem (tr ("Process EIT info with EEPG"), &data->ProcessEIT));
@@ -156,6 +157,7 @@ void cMenuSetupPremiereEpg::Store (void)
   SetupStore ("ReplaceEmptyShText", SetupPE->ReplaceEmptyShText);
   SetupStore ("FixCharset", SetupPE->FixCharset);
   SetupStore ("ModifyOtherEpg", SetupPE->ModifyOtherEpg);
+  SetupStore ("SkyEpg", SetupPE->SkyEpg);
 #ifdef DEBUG
   SetupStore ("LogLevel", SetupPE->LogLevel);
   SetupStore ("ProcessEIT", SetupPE->ProcessEIT);
@@ -1357,7 +1359,10 @@ void cFilterEEPG::WriteToSchedule(tChannelID channelID, cSchedules* pSchedules,
   }
 
   if (Event) {
-    Event->SetEventID (EventId); //otherwise the summary cannot be added later
+    // An event from the broadcaster's own EIT (table 0x4E-0x6F) keeps its event id: VDR finds events by id,
+    // with the OpenTV id its next present/following update would add a second, title-less event at the same time.
+    if (newEvent || !(Event->TableID() >= 0x4E && Event->TableID() <= 0x6F) || (Format != SKY_IT && Format != SKY_UK))
+      Event->SetEventID (EventId); //otherwise the summary cannot be added later
     Event->SetTableID (TableId); //TableID 0 is reserved for external epg, will not be overwritten; the lower the TableID, the more actual it is
     Event->SetVersion (Version); //TODO use version and tableID to decide whether to update; TODO add language code
     Event->SetStartTime (StartTime);
@@ -3131,8 +3136,10 @@ void cFilterEEPG::Process (u_short Pid, u_char Tid, const u_char * Data, int Len
               }
               delete d;
             }
-            if ((prvOTV) && ((usrOTV == SKY_IT) || (usrOTV == SKY_UK)))
-              UnprocessedFormat[usrOTV] = stream.getPid ();
+            if ((prvOTV) && ((usrOTV == SKY_IT) || (usrOTV == SKY_UK))) {
+              if (SetupPE->SkyEpg)
+                UnprocessedFormat[usrOTV] = stream.getPid ();
+            }
             else if (prvFRV)
               if (usrFRV == 0x01)
                 UnprocessedFormat[FREEVIEW] = stream.getPid ();
@@ -3836,6 +3843,8 @@ bool cPluginEEPG::SetupParse (const char *Name, const char *Value)
     SetupPE->FixCharset = atoi (Value);
   else if (!strcasecmp (Name, "ModifyOtherEpg"))
     SetupPE->ModifyOtherEpg = atoi (Value);
+  else if (!strcasecmp (Name, "SkyEpg"))
+    SetupPE->SkyEpg = atoi (Value);
 #ifdef DEBUG
   else if (!strcasecmp (Name, "LogLevel"))
     SetupPE->LogLevel = atoi (Value);

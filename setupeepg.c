@@ -25,6 +25,7 @@ cSetupEEPG::cSetupEEPG (void)
   ReplaceEmptyShText = 0;
   FixCharset = 0;
   ModifyOtherEpg = 1;  // upstream behaviour
+  SkyEpg = 1;  // upstream behaviour
 
 #ifdef DEBUG
   LogLevel = 0;
