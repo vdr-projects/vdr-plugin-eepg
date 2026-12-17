@@ -987,8 +987,8 @@ int cFilterEEPG::GetChannelsMHW (const u_char * Data, int Length)
       LogE(0, prep("EEPG: Error, %i channels found more than %i"), nChannels, MAX_CHANNELS);
       return 0;
     } else {
-      LogI(1, "|  ID  | %-26.26s | %-22.22s | FND | %-8.8s |\n", "Channel ID", "Channel Name", "Sky Num.");
-      LogI(1, "|------|-%-26.26s-|-%-22.22s-|-----|-%-8.8s-|\n", "------------------------------",
+      LogI(2, "|  ID  | %-26.26s | %-22.22s | FND | %-8.8s |\n", "Channel ID", "Channel Name", "Sky Num.");
+      LogI(2, "|------|-%-26.26s-|-%-22.22s-|-----|-%-8.8s-|\n", "------------------------------",
            "-----------------------------", "--------------------");
       int pName = ((nChannels * 8) + 121); //TODO double ...
       LogD(1, prep("Length:%d pName:%d diff:%d"), Length, pName, Length - pName);
@@ -1022,7 +1022,7 @@ int cFilterEEPG::GetChannelsMHW (const u_char * Data, int Length)
         }
         CleanString (C->Name);
 
-        LogI(1, "|% 5d | %-26.26s | %-22.22s | %-3.3s |  % 6d  |\n", C->ChannelId
+        LogI(2, "|% 5d | %-26.26s | %-22.22s | %-3.3s |  % 6d  |\n", C->ChannelId
              , *tChannelID (C->Src, C->Nid, C->Tid, C->Sid).ToString()
              , C->Name, IsFound ? "YES" : "NO", C->SkyNumber);
 
@@ -1779,7 +1779,7 @@ int cFilterEEPG::GetChannelsNagra (const u_char * Data, int Length)
     else
       C->Name[0] = '\0'; //empty string
 
-    LogI(1, "|% 5d | %-26.26s | %-22.22s | %-3.3s |  % 6d  |\n", C->ChannelId
+    LogI(2, "|% 5d | %-26.26s | %-22.22s | %-3.3s |  % 6d  |\n", C->ChannelId
          , *channelID.ToString(), C->Name, IsFound ? "YES" : "NO", C->SkyNumber);
 
     LogD(4, prep("DEBUG: start    : %s"), cs_hexdump (0, p, 9));
@@ -2291,8 +2291,8 @@ int cFilterEEPG::GetChannelsSKYBOX (const u_char * Data, int Length)
     if (nChannels == 0)
       memcpy (InitialChannel, Data, 8); //copy data into initial title
     if (nChannels == 0) {
-      LogI(1, "|  ID  | %-26.26s | %-22.22s | FND | %-8.8s |\n", "Channel ID", "Channel Name", "Sky Num.");
-      LogI(1, "|------|-%-26.26s-|-%-22.22s-|-----|-%-8.8s-|\n", "------------------------------",
+      LogI(2, "|  ID  | %-26.26s | %-22.22s | FND | %-8.8s |\n", "Channel ID", "Channel Name", "Sky Num.");
+      LogI(2, "|------|-%-26.26s-|-%-22.22s-|-----|-%-8.8s-|\n", "------------------------------",
            "-----------------------------", "--------------------");
     }
 //    unsigned short int BouquetId = (Data[3] << 8) | Data[4];
@@ -2356,7 +2356,7 @@ int cFilterEEPG::GetChannelsSKYBOX (const u_char * Data, int Length)
                 // only channels VDR has get events: the others (most of Sky's 600+) would only fill epg.data
                 C->InVdr = IsFound;
 
-                LogI(1, "|% 5d | %-26.26s | %-22.22s | %-3.3s |  % 6d  |\n", C->ChannelId
+                LogI(2, "|% 5d | %-26.26s | %-22.22s | %-3.3s |  % 6d  |\n", C->ChannelId
                      , *channelID.ToString(), C->Name, IsFound ? "YES" : "NO", C->SkyNumber);
 
                 ChannelSeq[C->ChannelId] = nChannels; //fill lookup table to go from channel-id to sequence nr in table
