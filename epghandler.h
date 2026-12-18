@@ -54,6 +54,7 @@ private:
     cSchedule* schedule;
     static const int _LONG_EVENT_HOURS = 10;
     bool modified;
+    bool active;  // false: leave this event to VDR (option ModifyOtherEpg off)
   bool searchDuplicates;
 };
 

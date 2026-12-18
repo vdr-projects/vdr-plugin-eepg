@@ -197,20 +197,28 @@ void cAddEventThread::Action(void)
   SetPriority(19);
   while (Running() && !LastHandleEvent.TimedOut()) {
     std::map<tChannelID, cList<cEvent>*, tChannelIDCompare>::iterator it;
-
-#if APIVERSNUM >= 20300
-    LOCK_SCHEDULES_WRITE;
+    bool empty;
+    {
+      LOCK_THREAD;
+      empty = map_list->empty();
+    }
+    if (empty) {  // do not take the schedules lock every 10 ms for nothing
+      cCondWait::SleepMs(10);
+      continue;
+    }
+    {
+    EEPG_LOCK_SCHEDULES_WRITE(100);
     cSchedules *schedules = Schedules;
-#else
-    cSchedulesLock SchedulesLock(true, 10);
-    cSchedules *schedules = (cSchedules*)(cSchedules::Schedules(SchedulesLock));
-#endif
-   Lock();
+    if (!schedules) {  // try again later
+      cCondWait::SleepMs(10);
+      continue;
+    }
+    Lock();
 
     it = map_list->begin();
-    while (schedules && it != map_list->end()) {
-      cSchedule *schedule = (cSchedule *) schedules->GetSchedule(
-        GetChannelByID((*it).first, false), true);
+    while (it != map_list->end()) {
+      // by channel id: no channels lock under the schedules lock
+      cSchedule *schedule = schedules->AddSchedule((*it).first);
       while (((*it).second->First()) != NULL) {
         cEvent* event = (*it).second->First();
 
@@ -225,7 +233,7 @@ void cAddEventThread::Action(void)
              if (ev->StartTime() > event->EndTime()) {
                    break;
              }
-             if (ev && (ev->EventID() == event->EventID() || (event->Title() && strcasecmp(ev->Title(), event->Title()) == 0))
+             if (ev && (ev->EventID() == event->EventID() || (event->Title() && ev->Title() && strcasecmp(ev->Title(), event->Title()) == 0))
                  && ((event->StartTime() >= ev->StartTime() && event->StartTime() < ev->EndTime())
                  || (ev->StartTime() >= event->StartTime() && ev->StartTime() < event->EndTime()))){
                MergeEquivalents(event, ev);
@@ -241,14 +249,13 @@ void cAddEventThread::Action(void)
         }
       }
       EpgHandlers.SortSchedule(schedule);
-      //sortSchedules(schedules, (*it).first);
-      //schedule->Sort();
       delete (*it).second;
       map_list->erase(it);
       it = map_list->begin();
 
     }
     Unlock();
+    }
     cCondWait::SleepMs(10);
   }
 }
@@ -267,16 +274,16 @@ void cAddEventThread::AddEvent(cEvent *Event, tChannelID ChannelID)
   LastHandleEvent.Set(INSERT_TIMEOUT_IN_MS);
 }
 
+// the "\nName: value" lines of a description (Category, Genre, ...)
 string ExtractAttributes(string text) {
   string attribute;
   size_t apos = 0;
   while ((apos = text.find('\n',apos)) != string::npos) {
-    size_t npos = text.find('\n', apos);
-    string subs = text.substr(apos, npos - apos);
+    size_t npos = text.find('\n', apos + 1);  // the next line, not the newline found already (endless loop)
+    string subs = text.substr(apos, npos == string::npos ? string::npos : npos - apos);
     if (subs.find(": ") != string::npos)
       attribute += subs;
     apos = npos;
-    //LogD(0, prep("ExtractAttribute attribute:%s, apos:%i, pos:%i"),attribute.c_str(), catpos, pos);
   }
   return attribute;
 
@@ -296,7 +303,7 @@ inline void cAddEventThread::MergeEquivalents(cEvent* dest, const cEvent* src)
   } else if (dest->Description()) {
 
     string desc = dest->Description() ? dest->Description() : "";
-    desc += ExtractAttributes(desc);
+    desc += ExtractAttributes(src->Description());  // the attributes of the event merged in, not of dest itself
     dest->SetDescription (desc.c_str());
 
   }
@@ -332,7 +339,7 @@ char *freesat_huffman_decode (const unsigned char *src, size_t size)
 {
   int tableid;
 
-  if (src[0] == 0x1f && (src[1] == 1 || src[1] == 2)) {
+  if (size >= 2 && src[0] == 0x1f && (src[1] == 1 || src[1] == 2)) {
     int uncompressed_len = 30;
     char *uncompressed = (char *) calloc (1, uncompressed_len + 1);
     unsigned value = 0, byte = 2, bit = 0;
@@ -441,10 +448,10 @@ void sortSchedules(cSchedules * Schedules, tChannelID channelID){
 
   LogD(3, prep("Start sortEquivalent %s"), *channelID.ToString());
 
-  const cChannel *pChannel = GetChannelByID (channelID, false);
-  cSchedule *pSchedule;
-  if (pChannel) {
-    pSchedule = (cSchedule *) (Schedules->GetSchedule(pChannel, true));
+  // Called with the schedules write lock held: look the schedule up by its id, without the channels
+  // lock (taking it here would be the wrong lock order, VDR's order is Channels before Schedules).
+  cSchedule *pSchedule = (cSchedule *) Schedules->GetSchedule(channelID);
+  if (pSchedule) {
       pSchedule->Sort();
 #if APIVERSNUM >= 20300
       pSchedule->SetModified();
@@ -452,7 +459,7 @@ void sortSchedules(cSchedules * Schedules, tChannelID channelID){
       Schedules->SetModified(pSchedule);
 #endif
     }
-  if (EquivHandler->getEquiChanMap().count(*channelID.ToString()) > 0)
+  if (cEquivHandler::HasEquivalents(*channelID.ToString()))
     EquivHandler->sortEquivalents(channelID, Schedules);
 }
 

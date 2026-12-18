@@ -636,7 +636,9 @@ cEIT2::cEIT2 (int Source, u_char Tid, const u_char * Data, EFormat format, bool 
     sortSchedules(Schedules, channel->GetChannelID());
   }
   SchedulesStateKey.Remove(Modified);
-  ChannelsStateKey.Remove(Modified);
+  // The channels lock is only needed for the running status; no channel data is changed here.
+  // Remove(Modified) made VDR rewrite channels.conf and timers.conf for every EPG change.
+  ChannelsStateKey.Remove(false);
   LogD(4, prep("end of cEIT2"));
 
 }

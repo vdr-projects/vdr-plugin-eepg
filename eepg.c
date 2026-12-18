@@ -138,6 +138,8 @@ cMenuSetupPremiereEpg::cMenuSetupPremiereEpg (void)
   Add (new cMenuEditBoolItem (tr ("Display summary message"), &data->DisplayMessage));
   Add (new cMenuEditBoolItem (tr ("Replace empty Short Text with Category - Genre"), &data->ReplaceEmptyShText));
   Add (new cMenuEditBoolItem (tr ("Try to fix CharSet for events"), &data->FixCharset));
+  Add (new cMenuEditBoolItem (tr ("Rework EPG of other networks"), &data->ModifyOtherEpg));
+  Add (new cMenuEditBoolItem (tr ("Read Sky UK/Italia EPG"), &data->SkyEpg));
 #ifdef DEBUG
   Add (new cMenuEditIntItem (tr ("Level of logging verbosity"), &data->LogLevel, 0, 5));
   Add (new cMenuEditBoolItem (tr ("Process EIT info with EEPG"), &data->ProcessEIT));
@@ -154,6 +156,8 @@ void cMenuSetupPremiereEpg::Store (void)
   SetupStore ("DisplayMessage", SetupPE->DisplayMessage);
   SetupStore ("ReplaceEmptyShText", SetupPE->ReplaceEmptyShText);
   SetupStore ("FixCharset", SetupPE->FixCharset);
+  SetupStore ("ModifyOtherEpg", SetupPE->ModifyOtherEpg);
+  SetupStore ("SkyEpg", SetupPE->SkyEpg);
 #ifdef DEBUG
   SetupStore ("LogLevel", SetupPE->LogLevel);
   SetupStore ("ProcessEIT", SetupPE->ProcessEIT);
@@ -213,7 +217,7 @@ private:
   void NextPmt (void);
   void ProccessContinuous(u_short Pid, u_char Tid, int Length, const u_char *Data);
   bool load_sky_file (const char *filename);
-  int sky_huffman_decode (const u_char * Data, int Length, unsigned char *DecodeText);
+  int sky_huffman_decode (const u_char * Data, int Length, unsigned char *DecodeText, int Size);
 protected:
   virtual void Process (u_short Pid, u_char Tid, const u_char * Data, int Length);
   virtual void AddFilter (u_short Pid, u_char Tid);
@@ -396,6 +400,15 @@ static bool load_freesat_file (int tableid, const char *filename)
         int bin_len = strlen (binary);
         int from_char = resolve_char (from);
         char to_char = resolve_char (to);
+        // the tables are indexed by character (128 contexts) and codes are compared as 32-bit values:
+        // a hand-edited file with other values would write out of the arrays
+        if (from_char < 0 || from_char > 127 || to_char < 0 || bin_len < 1 || bin_len > 32) {
+          LogE(0, prep("Ignoring invalid line in <%s>: %s"), filename, buf);
+          free (from);
+          free (to);
+          free (binary);
+          continue;
+        }
         unsigned long bin = decode_binary (binary);
         int i = table_size[tableid][from_char]++;
 
@@ -407,6 +420,10 @@ static bool load_freesat_file (int tableid, const char *filename)
         /* char from; unsigned int value; short bits; char next; */
         LogI(2, prep("%02x;%08x;%04x;%02x"), from_char, bin, bin_len, to_char);
 
+        free (from);
+        free (to);
+        free (binary);
+      } else {  // partial match: %m allocated the fields read
         free (from);
         free (to);
         free (binary);
@@ -718,8 +735,10 @@ char *freesat_huffman_decode (const unsigned char *src, size_t size)
   return NULL;
 }
 
-int cFilterEEPG::sky_huffman_decode (const u_char * Data, int Length, unsigned char *DecodeText)
+int cFilterEEPG::sky_huffman_decode (const u_char * Data, int Length, unsigned char *DecodeText, int Size)
 {
+  // Size: of DecodeText; the output is cut there (short codes decode to long strings, e.g. 9 bits to 19 characters)
+#define SKY_APPEND(str, len) do { int l_ = (len); if (p + l_ >= Size) { DecodeText[p] = '\0'; return p; } memcpy (&DecodeText[p], str, l_); p += l_; } while (0)
   sNodeH *nH, H=(Format==SKY_IT)?*sky_tables[0]:*sky_tables[1];
   int i;
   int p;
@@ -762,14 +781,12 @@ loop1:
       if (nH->P0 != NULL) {
         nH = nH->P0;
         if (nH->Value != NULL) {
-          memcpy (&DecodeText[p], nH->Value, strlen (nH->Value));
-          p += strlen (nH->Value);
+          SKY_APPEND (nH->Value, (int) strlen (nH->Value));
           nH = &H;
           IsFound = true;
         }
       } else {
-        memcpy (&DecodeText[p], "<...?...>", 9);
-        p += 9;
+        SKY_APPEND ("<...?...>", 9);
         i = lastByte;
         Byte = Data[lastByte];
         Mask = lastMask;
@@ -785,14 +802,12 @@ loop1:
       if (nH->P1 != NULL) {
         nH = nH->P1;
         if (nH->Value != NULL) {
-          memcpy (&DecodeText[p], nH->Value, strlen (nH->Value));
-          p += strlen (nH->Value);
+          SKY_APPEND (nH->Value, (int) strlen (nH->Value));
           nH = &H;
           IsFound = true;
         }
       } else {
-        memcpy (&DecodeText[p], "<...?...>", 9);
-        p += 9;
+        SKY_APPEND ("<...?...>", 9);
         i = lastByte;
         Byte = Data[lastByte];
         Mask = lastMask;
@@ -809,6 +824,7 @@ nextloop1:
   DecodeText[p] = '\0';
   //DecodeErrorText[q] = '\0';
   return p;
+#undef SKY_APPEND
 }
 
 
@@ -973,8 +989,8 @@ int cFilterEEPG::GetChannelsMHW (const u_char * Data, int Length)
       LogE(0, prep("EEPG: Error, %i channels found more than %i"), nChannels, MAX_CHANNELS);
       return 0;
     } else {
-      LogI(1, "|  ID  | %-26.26s | %-22.22s | FND | %-8.8s |\n", "Channel ID", "Channel Name", "Sky Num.");
-      LogI(1, "|------|-%-26.26s-|-%-22.22s-|-----|-%-8.8s-|\n", "------------------------------",
+      LogI(2, "|  ID  | %-26.26s | %-22.22s | FND | %-8.8s |\n", "Channel ID", "Channel Name", "Sky Num.");
+      LogI(2, "|------|-%-26.26s-|-%-22.22s-|-----|-%-8.8s-|\n", "------------------------------",
            "-----------------------------", "--------------------");
       int pName = ((nChannels * 8) + 121); //TODO double ...
       LogD(1, prep("Length:%d pName:%d diff:%d"), Length, pName, Length - pName);
@@ -1008,7 +1024,7 @@ int cFilterEEPG::GetChannelsMHW (const u_char * Data, int Length)
         }
         CleanString (C->Name);
 
-        LogI(1, "|% 5d | %-26.26s | %-22.22s | %-3.3s |  % 6d  |\n", C->ChannelId
+        LogI(2, "|% 5d | %-26.26s | %-22.22s | %-3.3s |  % 6d  |\n", C->ChannelId
              , *tChannelID (C->Src, C->Nid, C->Tid, C->Sid).ToString()
              , C->Name, IsFound ? "YES" : "NO", C->SkyNumber);
 
@@ -1343,7 +1359,10 @@ void cFilterEEPG::WriteToSchedule(tChannelID channelID, cSchedules* pSchedules,
   }
 
   if (Event) {
-    Event->SetEventID (EventId); //otherwise the summary cannot be added later
+    // An event from the broadcaster's own EIT (table 0x4E-0x6F) keeps its event id: VDR finds events by id,
+    // with the OpenTV id its next present/following update would add a second, title-less event at the same time.
+    if (newEvent || !(Event->TableID() >= 0x4E && Event->TableID() <= 0x6F) || (Format != SKY_IT && Format != SKY_UK))
+      Event->SetEventID (EventId); //otherwise the summary cannot be added later
     Event->SetTableID (TableId); //TableID 0 is reserved for external epg, will not be overwritten; the lower the TableID, the more actual it is
     Event->SetVersion (Version); //TODO use version and tableID to decide whether to update; TODO add language code
     Event->SetStartTime (StartTime);
@@ -1515,12 +1534,11 @@ void cFilterEEPG::GetTitlesNagra (const u_char * Data, int Length, unsigned shor
   unsigned short int CurrentYear = tmCurrent->tm_year;
   unsigned short int CurrentMonth = tmCurrent->tm_mon;
   //esyslog("EEPGDEBUG: CurrentMonthday=%i, TableIdExtension:%04x, MonthdayTitles=%i.",CurrentMonthday,TableIdExtension, MonthdayTitles);
-#if APIVERSNUM >= 20300
-  LOCK_SCHEDULES_WRITE;
-#else
-  cSchedulesLock SchedulesLock (true);
-  cSchedules *Schedules = (cSchedules *) cSchedules::Schedules (SchedulesLock);
-#endif
+  EEPG_LOCK_SCHEDULES_WRITE (EEPG_LOCK_TIMEOUT_MS);
+  if (!Schedules) {
+    LogE (0, prep("Error: could not lock schedules."));
+    return;
+  }
   do { //process each block of titles
     sTitleBlockNagraGuide *TB = (sTitleBlockNagraGuide *) p;
     int ChannelId = HILO16 (TB->ChannelId);
@@ -1537,6 +1555,10 @@ void cFilterEEPG::GetTitlesNagra (const u_char * Data, int Length, unsigned shor
     }
     p += 4; //skip Title number
 
+    if (!ChannelSeq.count (ChannelId)) {  // unknown channel: skip the block, do not file it under channel 0
+      p = next_p;
+      continue;
+    }
     sChannel *C = &sChannels[ChannelSeq[ChannelId]]; //find channel
     //cSchedule *ps = NULL;//[MAX_EQUIVALENCES];
     //PrepareToWriteToSchedule (C, Schedules, ps);
@@ -1762,7 +1784,7 @@ int cFilterEEPG::GetChannelsNagra (const u_char * Data, int Length)
     else
       C->Name[0] = '\0'; //empty string
 
-    LogI(1, "|% 5d | %-26.26s | %-22.22s | %-3.3s |  % 6d  |\n", C->ChannelId
+    LogI(2, "|% 5d | %-26.26s | %-22.22s | %-3.3s |  % 6d  |\n", C->ChannelId
          , *channelID.ToString(), C->Name, IsFound ? "YES" : "NO", C->SkyNumber);
 
     LogD(4, prep("DEBUG: start    : %s"), cs_hexdump (0, p, 9));
@@ -2274,33 +2296,40 @@ int cFilterEEPG::GetChannelsSKYBOX (const u_char * Data, int Length)
     if (nChannels == 0)
       memcpy (InitialChannel, Data, 8); //copy data into initial title
     if (nChannels == 0) {
-      LogI(1, "|  ID  | %-26.26s | %-22.22s | FND | %-8.8s |\n", "Channel ID", "Channel Name", "Sky Num.");
-      LogI(1, "|------|-%-26.26s-|-%-22.22s-|-----|-%-8.8s-|\n", "------------------------------",
+      LogI(2, "|  ID  | %-26.26s | %-22.22s | FND | %-8.8s |\n", "Channel ID", "Channel Name", "Sky Num.");
+      LogI(2, "|------|-%-26.26s-|-%-22.22s-|-----|-%-8.8s-|\n", "------------------------------",
            "-----------------------------", "--------------------");
     }
 //    unsigned short int BouquetId = (Data[3] << 8) | Data[4];
+    // every read below is checked against Length: the section is not CRC-checked here
+    if (Length < 12)
+      return 1;
     int BouquetDescriptorsLength = ((Data[8] & 0x0f) << 8) | Data[9];
+    if (BouquetDescriptorsLength + 12 > Length)
+      return 1;
     int TransportStreamLoopLength =
       ((Data[BouquetDescriptorsLength + 10] & 0x0f) << 8) | Data[BouquetDescriptorsLength + 11];
     int p1 = (BouquetDescriptorsLength + 12);
-    while (TransportStreamLoopLength > 0) {
+    while (TransportStreamLoopLength > 0 && p1 + 6 <= Length) {
       unsigned short int Tid = (Data[p1] << 8) | Data[p1 + 1];
       unsigned short int Nid = (Data[p1 + 2] << 8) | Data[p1 + 3];
       int TransportDescriptorsLength = ((Data[p1 + 4] & 0x0f) << 8) | Data[p1 + 5];
       int p2 = (p1 + 6);
       p1 += (TransportDescriptorsLength + 6);
       TransportStreamLoopLength -= (TransportDescriptorsLength + 6);
-      while (TransportDescriptorsLength > 0) {
+      if (p1 > Length)
+        break;  // transport loop runs past the section
+      while (TransportDescriptorsLength > 0 && p2 + 2 <= p1) {
         unsigned char DescriptorTag = Data[p2];
         int DescriptorLength = Data[p2 + 1];
         int p3 = (p2 + 4);
         p2 += (DescriptorLength + 2);
         TransportDescriptorsLength -= (DescriptorLength + 2);
-        if (DescriptorTag != 0xB1)
+        if (DescriptorTag != 0xB1 || p2 > p1)
           continue;
 
         DescriptorLength -= 2;
-        while (DescriptorLength > 0) {
+        while (DescriptorLength > 0 && p3 + 7 <= p2) {
           // 0x01 = Video Channel
           // 0x02 = Audio Channel
           // 0x05 = Other Channel
@@ -2324,12 +2353,15 @@ int cFilterEEPG::GetChannelsSKYBOX (const u_char * Data, int Length)
                 tChannelID channelID = tChannelID (C->Src, C->Nid, C->Tid, C->Sid);
                 const cChannel *VC = GetChannelByID (channelID, false);
                 bool IsFound = (VC);
-                if (IsFound)
-                  strncpy ((char *) C->Name, VC->Name (), 64);
-                else
+                if (IsFound) {
+                  strncpy ((char *) C->Name, VC->Name (), sizeof (C->Name) - 1);
+                  C->Name[sizeof (C->Name) - 1] = '\0';
+                } else
                   C->Name[0] = '\0'; //empty string
+                // only channels VDR has get events: the others (most of Sky's 600+) would only fill epg.data
+                C->InVdr = IsFound;
 
-                LogI(1, "|% 5d | %-26.26s | %-22.22s | %-3.3s |  % 6d  |\n", C->ChannelId
+                LogI(2, "|% 5d | %-26.26s | %-22.22s | %-3.3s |  % 6d  |\n", C->ChannelId
                      , *channelID.ToString(), C->Name, IsFound ? "YES" : "NO", C->SkyNumber);
 
                 ChannelSeq[C->ChannelId] = nChannels; //fill lookup table to go from channel-id to sequence nr in table
@@ -2377,23 +2409,36 @@ int cFilterEEPG::GetTitlesSKYBOX (const u_char * Data, int Length)
       if (MjdTime > 0) {
         p = 10;
         do {
-          Title_t *T;
-          T = (Title_t *) malloc (sizeof (Title_t));
-          Titles[nTitles] = T;
-          T->ChannelId = ChannelId;
-          T->MjdTime = MjdTime; //only date, no time. Is used to match titles and summaries, SKYBOX only
-          T->EventId = (Data[p] << 8) | Data[p + 1];
+          // check the entry against the section before using it: header 4 bytes, then Len1 bytes,
+          // of which 9 are fixed fields and Len2 the compressed title
+          if (p + 13 > Length)
+            break;
           Len1 = ((Data[p + 2] & 0x0f) << 8) | Data[p + 3];
           if (Data[p + 4] != 0xb5) {
             LogD(5, prep("Data error signature for title - Data[p + 4] != 0xb5"));
             break;
           }
-          if (Len1 > Length) {
+          if (p + 4 + Len1 > Length) {
             LogD(5, prep("Data error signature for title - Len1 > Length"));
             break;
           }
+          Len2 = Data[p + 5] - 7;
+          if (Len2 <= 0 || 9 + Len2 > Len1 || p + 13 + Len2 > Length) {
+            LogD(5, prep("Data error for title - Len2 out of the entry"));
+            break;
+          }
+          Title_t *T;
+          T = (Title_t *) malloc (sizeof (Title_t));
+          if (T == NULL) {
+            LogE(0, prep("Titles memory allocation error."));
+            return 0;
+          }
+          Titles[nTitles] = T;
+          T->Text = NULL;
+          T->ChannelId = ChannelId;
+          T->MjdTime = MjdTime; //only date, no time. Is used to match titles and summaries, SKYBOX only
+          T->EventId = (Data[p] << 8) | Data[p + 1];
           p += 4;
-          Len2 = Data[p + 1] - 7;
           T->StartTime = MjdToEpochTime(MjdTime) + ((Data[p + 2] << 9) | (Data[p + 3] << 1));
           T->Duration = ((Data[p + 4] << 9) | (Data[p + 5] << 1));
           T->ThemeId = Data[p + 6];
@@ -2424,14 +2469,18 @@ int cFilterEEPG::GetTitlesSKYBOX (const u_char * Data, int Length)
           T->Unknown2 = Data[6]; //Bound to Channel/Date
           T->Unknown3 = Data[7]; //Bound to Channel/Date
           unsigned char tmp[4096]; //TODO smarter
-          Len2 = sky_huffman_decode (&Data[p + 9], Len2, tmp);
+          Len2 = sky_huffman_decode (&Data[p + 9], Len2, tmp, sizeof (tmp));
           if (Len2 == 0) {
             LogE(0, prep("Warning, could not huffman-decode title-text, skipping title."));
+            free (T);
+            Titles[nTitles] = NULL;
             return 1; //non-fatal error
           }
           T->Text = (unsigned char *) malloc (Len2 + 1);
           if (T->Text == NULL) {
             LogE(0, prep("Titles memory allocation error."));
+            free (T);
+            Titles[nTitles] = NULL;
             return 0;
           }
           T->Text[Len2] = '\0'; //end string with NULL character
@@ -2484,34 +2533,51 @@ int cFilterEEPG::GetSummariesSKYBOX (const u_char * Data, int Length)
       if (MjdTime > 0) {
         p = 10;
         do {
+          // check the entry against the section first: header 4 bytes, then Len1 bytes, of which
+          // 2 are fixed fields and Len2 the compressed summary
+          if (p + 6 > Length)
+            break;
+          Len1 = ((Data[p + 2] & 0x0f) << 8) | Data[p + 3];
+          if (Data[p + 4] != 0xb9) {
+            LogD(5, prep("Data error signature for summary - Data[p + 4] != 0xb9"));
+            break;
+          }
+          if (p + 4 + Len1 > Length) {
+            LogD(5, prep("Data error signature for summary - Len1 > Length"));
+            break;
+          }
+          Len2 = Data[p + 5];
+          if (Len2 == 0 || 2 + Len2 > Len1 || p + 6 + Len2 > Length) {
+            LogD(5, prep("Data error for summary - Len2 out of the entry"));
+            break;
+          }
           Summary_t *S;
           S = (Summary_t *) malloc (sizeof (Summary_t));
+          if (S == NULL) {
+            LogE(0, prep("Summaries memory allocation error."));
+            return 0;
+          }
           Summaries[nSummaries] = S;
+          S->Text = NULL;
           S->Replays[0].ChannelId = ChannelId;
           S->Replays[0].MjdTime = MjdTime;
           S->NumReplays = 0; //not used
           S->EventId = (Data[p] << 8) | Data[p + 1];
           S->ShortTextLength = 0;
-          Len1 = ((Data[p + 2] & 0x0f) << 8) | Data[p + 3];
-          if (Data[p + 4] != 0xb9) {
-            LogD(5, prep("Data error signature for title - Data[p + 4] != 0xb5"));
-            break;
-          }
-          if (Len1 > Length) {
-            LogD(5, prep("Data error signature for title - Len1 > Length"));
-            break;
-          }
           p += 4;
-          Len2 = Data[p + 1];
           unsigned char tmp[4096]; //TODO can this be done better?
-          Len2 = sky_huffman_decode (&Data[p + 2], Len2, tmp);
+          Len2 = sky_huffman_decode (&Data[p + 2], Len2, tmp, sizeof (tmp));
           if (Len2 == 0) {
             LogE(0, prep("Warning, could not huffman-decode text, skipping summary."));
+            free (S);
+            Summaries[nSummaries] = NULL;
             return 1; //non-fatal error
           }
           S->Text = (unsigned char *) malloc (Len2 + 1);
           if (S->Text == NULL) {
             LogE(0, prep("Summaries memory allocation error."));
+            free (S);
+            Summaries[nSummaries] = NULL;
             return 0;
           }
           memcpy (S->Text, tmp, Len2);
@@ -2596,15 +2662,34 @@ void cFilterEEPG::LoadIntoSchedule (void)
   bool isOTV = Format == SKY_IT || Format == SKY_UK;
 
   {
-#if APIVERSNUM >= 20300
-  LOCK_SCHEDULES_WRITE;
-#else
-  cSchedulesLock SchedulesLock (true);
-  cSchedules *Schedules = (cSchedules *) cSchedules::Schedules (SchedulesLock);
-#endif
-  if (Schedules) {
+  // with a timeout, and no channels lock taken below it (see sortSchedules)
+  EEPG_LOCK_SCHEDULES_WRITE (EEPG_LOCK_TIMEOUT_MS);
+  if (Schedules && nSummaries == 0) {
+    // No summary in this load (all summary sections failed their checks): write the titles alone.
+    // The matching loop below needs at least one summary, it would spin forever under the schedules lock.
+    for (i = 0; i < nTitles; i++) {
+      T = Titles[i];
+      if (!ChannelSeq.count (T->ChannelId))
+        continue;
+      sChannel *C = &sChannels[ChannelSeq[T->ChannelId]];
+      if (isOTV && !C->InVdr)
+        continue;
+      tChannelID chanID = tChannelID (C->Src, C->Nid, C->Tid, C->Sid);
+      WriteToSchedule (chanID, Schedules, T->EventId, T->StartTime, T->Duration / 60, (char *) T->Text,
+                       NULL, T->ThemeId, DEFAULT_TABLE_ID, 0, isOTV ? T->Rating : 0, 0);
+      sortSchedules(Schedules, chanID);
+      SummariesNotFound++;
+    }
+  }
+  else if (Schedules) {
+    // safety net: every pass either moves to the next title or to the next summary
+    long Passes = 0, MaxPasses = (long) nTitles * (nSummaries + 2) + 100;
 
     while (i < nTitles) {
+      if (++Passes > MaxPasses) {
+        LogE (0, prep("Error: titles and summaries do not match up, stopped at title %d of %d."), i, nTitles);
+        break;
+      }
       S = Summaries[j];
       foundtitle = false;
 
@@ -2652,7 +2737,11 @@ void cFilterEEPG::LoadIntoSchedule (void)
           }
 
           //channelids are sequentially numbered and sent in MHW1 and MHW2, but not in SKY, so we need to lookup the table index
+          if (!ChannelSeq.count (ChannelId))  // operator[] would add it as 0: the event would go to the first channel
+            continue;
           sChannel *C = &sChannels[ChannelSeq[ChannelId]]; //find channel
+          if (isOTV && !C->InVdr)
+            continue;
           //cSchedule *p;//[MAX_EQUIVALENCES];
           //PrepareToWriteToSchedule (C, Schedules, p);
           tChannelID chanID = tChannelID (C->Src, C->Nid, C->Tid, C->Sid);
@@ -2709,6 +2798,7 @@ void cFilterEEPG::LoadIntoSchedule (void)
                  T->EventId, i, T->SummaryAvailable, T->Unknown1, T->Unknown2, T->Unknown3, T->Text);
 
             /* write Title info to schedule */
+            if (ChannelSeq.count (T->ChannelId) && (!isOTV || sChannels[ChannelSeq[T->ChannelId]].InVdr)) {
             sChannel *C = &sChannels[ChannelSeq[T->ChannelId]]; //find channel
             //cSchedule *p;//[MAX_EQUIVALENCES];
             tChannelID chanID = tChannelID (C->Src, C->Nid, C->Tid, C->Sid);
@@ -2718,9 +2808,10 @@ void cFilterEEPG::LoadIntoSchedule (void)
               rating = T->Rating;
             }
             WriteToSchedule (chanID, Schedules, T->EventId, T->StartTime, T->Duration / 60, (char *) T->Text,
-                             NULL, T->ThemeId, DEFAULT_TABLE_ID, 0, rating, S->ShortTextLength);
+                             NULL, T->ThemeId, DEFAULT_TABLE_ID, 0, rating, 0);  // no summary: no short text in it
             //FinishWriteToSchedule (C, Schedules, p);
             sortSchedules(Schedules, chanID);
+            }
 
             SummariesNotFound++;
           }
@@ -2744,10 +2835,8 @@ void cFilterEEPG::LoadIntoSchedule (void)
     LogE (0, prep("Error: could not lock schedules."));
 
   }//release ScheduleLock
-  //TODO: Test if cleanup is needed now that old events are no more
-  //one thing it Cleanup (true) does is write the epg.data immediately
-  //cSchedules::Cleanup (true); //deletes all past events
-  cSchedules::Cleanup (); //deletes all past events
+  // No cSchedules::Cleanup() here: VDR's main thread calls it regularly, and calling it from this
+  // thread races with VDR on the epg.data save time and its writer thread.
 
   isyslog ("EEPG: found %i themes", nThemes);
   isyslog ("EEPG: found %i channels", nChannels);
@@ -2884,7 +2973,10 @@ void cFilterEEPG::ProcessNextFormat (bool FirstTime = false)
     AddFilter (0x11, SI::TableIdSKYChannels); //Sky Channels
     break;
   case FREEVIEW: //Freeview, CONT mode //TODO streamline this for other modes
-    InitDictionary ();
+    if (!InitDictionary ()) {  // without the tables every compressed title would come out empty
+      LogE (0, prep("Error, could not load the Freesat tables, Freesat EPG not read."));
+      break;
+    }
     AddFilter (pid, SI::TableIdEIT_presentFollowing, 0xfe); //event info, actual(0x4e)/other(0x4f) TS, present/following
     AddFilter (pid, SI::TableIdEIT_schedule_first, 0xf0); //event info, actual TS, schedule(0x50)/schedule for future days(0x5X)
     AddFilter (pid, SI::TableIdEIT_schedule_Other_first, 0xf0); //event info, other  TS, schedule(0x60)/schedule for future days(0x6X)
@@ -3044,8 +3136,10 @@ void cFilterEEPG::Process (u_short Pid, u_char Tid, const u_char * Data, int Len
               }
               delete d;
             }
-            if ((prvOTV) && ((usrOTV == SKY_IT) || (usrOTV == SKY_UK)))
-              UnprocessedFormat[usrOTV] = stream.getPid ();
+            if ((prvOTV) && ((usrOTV == SKY_IT) || (usrOTV == SKY_UK))) {
+              if (SetupPE->SkyEpg)
+                UnprocessedFormat[usrOTV] = stream.getPid ();
+            }
             else if (prvFRV)
               if (usrFRV == 0x01)
                 UnprocessedFormat[FREEVIEW] = stream.getPid ();
@@ -3246,7 +3340,7 @@ void cFilterEEPG::Process (u_short Pid, u_char Tid, const u_char * Data, int Len
         }
         if (Result == 2) {
           ProcessNagra ();
-          cSchedules::Cleanup (true); //deletes all past events
+          // no cSchedules::Cleanup() from this thread: VDR's main thread does it (races otherwise)
           isyslog ("EEPG: Ended processing Nagra");
         }
         if (Result != 1) {
@@ -3286,12 +3380,7 @@ void cFilterEEPG::ProcessPremiere(const u_char *& Data)
   SI::PremiereCIT cit(Data, false);
 
   if (cit.CheckCRCAndParse ()) {
-#if APIVERSNUM >= 20300
-    LOCK_SCHEDULES_WRITE;
-#else
-    cSchedulesLock SchedulesLock (true, 10);
-    cSchedules *Schedules = (cSchedules *) cSchedules::Schedules (SchedulesLock);
-#endif
+    EEPG_LOCK_SCHEDULES_WRITE (100);  // per section: a missed section comes again
     if (Schedules) {
       int now = time (0);
       int nCount = 0;
@@ -3752,6 +3841,10 @@ bool cPluginEEPG::SetupParse (const char *Name, const char *Value)
     SetupPE->ReplaceEmptyShText = atoi (Value);
   else if (!strcasecmp (Name, "FixCharset"))
     SetupPE->FixCharset = atoi (Value);
+  else if (!strcasecmp (Name, "ModifyOtherEpg"))
+    SetupPE->ModifyOtherEpg = atoi (Value);
+  else if (!strcasecmp (Name, "SkyEpg"))
+    SetupPE->SkyEpg = atoi (Value);
 #ifdef DEBUG
   else if (!strcasecmp (Name, "LogLevel"))
     SetupPE->LogLevel = atoi (Value);
